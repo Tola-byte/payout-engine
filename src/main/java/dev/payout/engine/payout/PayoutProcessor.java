@@ -28,16 +28,17 @@ public class PayoutProcessor {
 	}
 
 	/**
-	 * Makes one attempt at the next due payout. Returns false if none is due. No
-	 * transaction is open during the bank call, so a slow bank never holds a lock.
+	 * Makes one attempt at a payout. Returns false if it isn't due or is already finished,
+	 * which makes duplicate messages harmless. No transaction is open during the bank
+	 * call, so a slow bank never holds a lock.
 	 */
-	public boolean processNext() {
-		Optional<PayoutClaims.Claim> claim = claims.claimNext();
-		claim.ifPresent(this::process);
+	public boolean process(long payoutId) {
+		Optional<PayoutClaims.Claim> claim = claims.claim(payoutId);
+		claim.ifPresent(this::attempt);
 		return claim.isPresent();
 	}
 
-	private void process(PayoutClaims.Claim claim) {
+	private void attempt(PayoutClaims.Claim claim) {
 		long id = claim.payout().id();
 		try {
 			switch (askBank(claim)) {

@@ -51,7 +51,7 @@ class PayoutTests {
 
 	@BeforeEach
 	void resetDatabase() {
-		for (var table : List.of("ledger_entries", "transfers", "payouts")) {
+		for (var table : List.of("ledger_entries", "transfers", "payouts", "outbox")) {
 			jdbc.sql("DELETE FROM " + table).update();
 		}
 		jdbc.sql("DELETE FROM accounts WHERE id <> 1000").update();
@@ -87,6 +87,7 @@ class PayoutTests {
 
 		assertThat(retry).isEqualTo(first);
 		assertThat(column("held_kobo")).isEqualTo(naira(10_000));
+		assertThat(jdbc.sql("SELECT payload FROM outbox").query(Long.class).list()).containsExactly(first.id());
 	}
 
 	@Test

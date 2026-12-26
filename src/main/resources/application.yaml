@@ -6,6 +6,17 @@ spring:
     url: ${DB_URL:jdbc:mysql://localhost:3307/payout_engine}
     username: ${DB_USER:payout}
     password: ${DB_PASSWORD:payout}
+  kafka:
+    bootstrap-servers: ${KAFKA_SERVERS:localhost:9092}
+    consumer:
+      group-id: payout-engine
+      auto-offset-reset: earliest
+    producer:
+      properties:
+        # give up quickly when Kafka is down; the outbox keeps the message for the next try
+        max.block.ms: 5000
+        request.timeout.ms: 5000
+        delivery.timeout.ms: 10000
   threads:
     virtual:
       enabled: true

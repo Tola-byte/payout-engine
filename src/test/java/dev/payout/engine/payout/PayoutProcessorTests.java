@@ -51,7 +51,7 @@ class PayoutProcessorTests {
 
 	@BeforeEach
 	void setUp() throws Exception {
-		for (var table : List.of("ledger_entries", "transfers", "payouts")) {
+		for (var table : List.of("ledger_entries", "transfers", "payouts", "outbox")) {
 			jdbc.sql("DELETE FROM " + table).update();
 		}
 		jdbc.sql("DELETE FROM accounts WHERE id <> 1000").update();
@@ -70,17 +70,17 @@ class PayoutProcessorTests {
 	void paidPayoutIsSettled() {
 		long id = request("p-1", 4_000, PAYS);
 
-		assertThat(processor.processNext()).isTrue();
+		assertThat(processor.process(id)).isTrue();
 
 		assertPayout(id, PayoutStatus.SUCCEEDED, 6_000, 0);
-		assertThat(processor.processNext()).isFalse();
+		assertThat(processor.process(id)).isFalse();
 	}
 
 	@Test
 	void declinedPayoutReleasesTheMoney() {
 		long id = request("p-1", 4_000, DECLINES);
 
-		processor.processNext();
+		processor.process(id);
 
 		assertPayout(id, PayoutStatus.FAILED, 10_000, 0);
 	}
@@ -89,12 +89,12 @@ class PayoutProcessorTests {
 	void timeoutKeepsTheMoneyHeldUntilARequeryFindsThePayment() {
 		long id = request("p-1", 4_000, PAYS_BUT_ANSWERS_LATE);
 
-		processor.processNext();
+		processor.process(id);
 		assertPayout(id, PayoutStatus.PENDING, 10_000, 4_000);
-		assertThat(processor.processNext()).as("waits before trying again").isFalse();
+		assertThat(processor.process(id)).as("waits before trying again").isFalse();
 
 		makeDue();
-		processor.processNext();
+		processor.process(id);
 
 		assertPayout(id, PayoutStatus.SUCCEEDED, 6_000, 0);
 		assertThat(bank.requestsHandled()).isEqualTo(1);
@@ -104,10 +104,10 @@ class PayoutProcessorTests {
 	void resendingAStuckRequestPaysOnce() {
 		long id = request("p-1", 4_000, FIRST_REQUEST_GETS_STUCK);
 
-		processor.processNext();
+		processor.process(id);
 		assertPayout(id, PayoutStatus.PENDING, 10_000, 4_000);
 		makeDue();
-		processor.processNext();
+		processor.process(id);
 
 		assertPayout(id, PayoutStatus.SUCCEEDED, 6_000, 0);
 		await().atMost(Duration.ofSeconds(10)).until(() -> bank.requestsHandled() == 2);
@@ -119,33 +119,30 @@ class PayoutProcessorTests {
 		long id = request("p-1", 4_000, PAYS);
 		bank.close();
 
-		processor.processNext();
+		processor.process(id);
 		assertThat(needsReview(id)).isFalse();
 
 		jdbc.sql("UPDATE payouts SET created_at = NOW(6) - INTERVAL 25 HOUR").update();
 		makeDue();
-		processor.processNext();
+		processor.process(id);
 
 		assertThat(needsReview(id)).isTrue();
 		assertPayout(id, PayoutStatus.PENDING, 10_000, 4_000);
 		makeDue();
-		assertThat(processor.processNext()).isFalse();
+		assertThat(processor.process(id)).isFalse();
 	}
 
 	@Test
 	void manyWorkersSendEachPayoutOnce() throws Exception {
+		List<Long> ids = new ArrayList<>();
 		for (int i = 0; i < 40; i++) {
-			request("p-" + i, 100, PAYS);
+			ids.add(request("p-" + i, 100, PAYS));
 		}
 
 		List<Future<?>> workers = new ArrayList<>();
 		try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
 			for (int i = 0; i < 8; i++) {
-				workers.add(executor.submit(() -> {
-					while (processor.processNext()) {
-						// keep going until nothing is due
-					}
-				}));
+				workers.add(executor.submit(() -> ids.forEach(processor::process)));
 			}
 		}
 		for (var worker : workers) {
@@ -158,6 +155,34 @@ class PayoutProcessorTests {
 			.single()).isEqualTo(40);
 		assertThat(column("balance_kobo")).isEqualTo(6_000);
 		assertThat(column("held_kobo")).isZero();
+	}
+
+	@Test
+	void slowBankDoesNotHoldUpAnotherBank() throws Exception {
+		try (var lanes = new BankLanes(processor)) {
+			for (int i = 0; i < 30; i++) {
+				lanes.submit("058", request("slow-" + i, 100, PAYS_BUT_ANSWERS_LATE));
+			}
+			long other = payouts.request(new PayoutCommand("other", ADA, 100, "044", PAYS)).id();
+			lanes.submit("044", other);
+
+			await().atMost(Duration.ofSeconds(10))
+				.until(() -> payouts.find(other).orElseThrow().status() == PayoutStatus.SUCCEEDED);
+
+			assertThat(jdbc.sql("SELECT COUNT(*) FROM payouts WHERE bank_code = '058' AND attempts = 0")
+				.query(Long.class)
+				.single()).as("payouts still waiting for the slow bank").isPositive();
+		}
+	}
+
+	@Test
+	void requeryJobFindsPayoutsOnlyOnceTheyAreDue() {
+		long id = request("p-1", 4_000, PAYS);
+		assertThat(claims.findDue()).isEmpty();
+
+		makeDue();
+
+		assertThat(claims.findDue()).extracting(Payout::id).containsExactly(id);
 	}
 
 	private long request(String key, long amountKobo, String accountNumber) {

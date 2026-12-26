@@ -15,6 +15,8 @@ public class PayoutService {
 	/** Our own account, created in V3__bank_settlement_account.sql. */
 	static final long SETTLEMENT_ACCOUNT_ID = 1000;
 
+	static final String PAYOUT_REQUESTED = "payout-requested";
+
 	private final JdbcClient jdbc;
 
 	private final TransferService transfers;
@@ -25,8 +27,8 @@ public class PayoutService {
 	}
 
 	/**
-	 * Holds the money and records a PENDING payout. It never calls the bank, so the
-	 * account is only locked for a moment.
+	 * Holds the money, records a PENDING payout and queues a message for the workers. It
+	 * never calls the bank or Kafka, so the account is only locked for a moment.
 	 */
 	@Transactional
 	public Payout request(PayoutCommand command) {
@@ -55,18 +57,24 @@ public class PayoutService {
 			throw new InsufficientFundsException(command.accountId());
 		}
 
-		// 4. Hold the money and record the payout together.
+		// 4. Hold the money, record the payout and queue its message, all in this transaction.
+		// Workers normally hear about it from Kafka; the requery job picks it up after a minute if not.
 		jdbc.sql("UPDATE accounts SET held_kobo = held_kobo + ? WHERE id = ?")
 			.params(command.amountKobo(), command.accountId())
 			.update();
 		jdbc.sql("""
-				INSERT INTO payouts (idempotency_key, account_id, amount_kobo, bank_code, bank_account_number, status)
-				VALUES (?, ?, ?, ?, ?, 'PENDING')
+				INSERT INTO payouts (idempotency_key, account_id, amount_kobo, bank_code, bank_account_number, status,
+					next_attempt_at)
+				VALUES (?, ?, ?, ?, ?, 'PENDING', NOW(6) + INTERVAL 1 MINUTE)
 				""")
 			.params(command.idempotencyKey(), command.accountId(), command.amountKobo(), command.bankCode(),
 					command.bankAccountNumber())
 			.update();
-		return findByKey(command.idempotencyKey()).orElseThrow();
+		Payout payout = findByKey(command.idempotencyKey()).orElseThrow();
+		jdbc.sql("INSERT INTO outbox (topic, message_key, payload) VALUES (?, ?, ?)")
+			.params(PAYOUT_REQUESTED, payout.bankCode(), String.valueOf(payout.id()))
+			.update();
+		return payout;
 	}
 
 	/** The bank paid: release the hold and take the money. Safe to call more than once. */
