@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
@@ -50,9 +51,11 @@ class PayoutTests {
 
 	@BeforeEach
 	void resetDatabase() {
-		for (var table : List.of("ledger_entries", "transfers", "payouts", "accounts")) {
+		for (var table : List.of("ledger_entries", "transfers", "payouts")) {
 			jdbc.sql("DELETE FROM " + table).update();
 		}
+		jdbc.sql("DELETE FROM accounts WHERE id <> 1000").update();
+		jdbc.sql("UPDATE accounts SET balance_kobo = 0, held_kobo = 0 WHERE id = 1000").update();
 		createAccount(ADA, naira(10_000));
 		createAccount(BOLA, 0);
 	}
@@ -100,6 +103,56 @@ class PayoutTests {
 
 		assertThat(failures).hasSize(19).allMatch(InsufficientFundsException.class::isInstance);
 		assertThat(column("balance_kobo - held_kobo")).isEqualTo(naira(2_000));
+	}
+
+	@Test
+	void successTakesTheMoneyAndKeepsTheLedgerBalanced() {
+		var payout = payouts.request(payout("p-1", naira(4_000)));
+
+		payouts.markSucceeded(payout.id());
+
+		assertThat(payouts.find(payout.id()).orElseThrow().status()).isEqualTo(PayoutStatus.SUCCEEDED);
+		assertThat(column("balance_kobo")).isEqualTo(naira(6_000));
+		assertThat(column("held_kobo")).isZero();
+		assertThat(jdbc.sql("SELECT balance_kobo FROM accounts WHERE id = 1000").query(Long.class).single())
+			.isEqualTo(naira(4_000));
+		assertThat(jdbc.sql("SELECT SUM(amount_kobo) FROM ledger_entries").query(Long.class).single()).isZero();
+	}
+
+	@Test
+	void failureOnlyReleasesThatPayoutsHold() {
+		var failing = payouts.request(payout("p-1", naira(4_000)));
+		payouts.request(payout("p-2", naira(1_000)));
+
+		payouts.markFailed(failing.id());
+		payouts.markFailed(failing.id());
+
+		assertThat(column("balance_kobo")).isEqualTo(naira(10_000));
+		assertThat(column("held_kobo")).isEqualTo(naira(1_000));
+	}
+
+	@Test
+	void successReportedManyTimesAtOnceDebitsOnce() throws Exception {
+		var payout = payouts.request(payout("p-1", naira(4_000)));
+		Callable<Object> paid = () -> {
+			payouts.markSucceeded(payout.id());
+			return null;
+		};
+
+		assertThat(runTogether(Collections.nCopies(10, paid))).isEmpty();
+
+		assertThat(column("balance_kobo")).isEqualTo(naira(6_000));
+		assertThat(column("held_kobo")).isZero();
+	}
+
+	@Test
+	void conflictingOutcomeIsRejected() {
+		var payout = payouts.request(payout("p-1", naira(4_000)));
+		payouts.markFailed(payout.id());
+
+		assertThatThrownBy(() -> payouts.markSucceeded(payout.id())).isInstanceOf(IllegalStateException.class);
+
+		assertThat(column("balance_kobo")).isEqualTo(naira(10_000));
 	}
 
 	@Test
