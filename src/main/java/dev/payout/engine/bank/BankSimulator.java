@@ -12,13 +12,10 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.stereotype.Component;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * A fake bank with its own HTTP server. The last digit of the account number picks how it behaves:
+ * A fake provider with its own HTTP server and its own memory. The last digit of the account number picks how it behaves:
  * <ul>
  * <li>1: declines the transfer</li>
  * <li>2: pays, but answers too late</li>
@@ -27,8 +24,6 @@ import tools.jackson.databind.json.JsonMapper;
  * </ul>
  * It keeps everything in memory, so it forgets its payments when it restarts.
  */
-@Component
-@ConditionalOnProperty("bank.simulator.enabled")
 public class BankSimulator implements AutoCloseable {
 
 	private final JsonMapper json = new JsonMapper();
@@ -44,8 +39,7 @@ public class BankSimulator implements AutoCloseable {
 	private final Duration delay;
 
 	/** The delay must be longer than the caller's timeout. */
-	public BankSimulator(@Value("${bank.simulator.port}") int port,
-			@Value("${bank.simulator.delay:8s}") Duration delay) throws IOException {
+	public BankSimulator(int port, Duration delay) throws IOException {
 		this.delay = delay;
 		this.server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), port), 0);
 		this.server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());

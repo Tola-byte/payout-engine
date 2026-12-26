@@ -20,7 +20,11 @@ public class PayoutClaims {
 		this.jdbc = jdbc;
 	}
 
-	public record Claim(Payout payout, boolean firstAttempt) {
+	/** The provider is null when the payout has definitely not been sent yet. */
+	public record Claim(Payout payout, int attempt, String provider) {
+	}
+
+	private record Progress(int attempts, String provider) {
 	}
 
 	/**
@@ -37,16 +41,34 @@ public class PayoutClaims {
 				FOR UPDATE SKIP LOCKED
 				""").param(payoutId).query(Payout.class).optional();
 		return due.map(payout -> {
-			int attempts = jdbc.sql("SELECT attempts FROM payouts WHERE id = ?")
+			Progress progress = jdbc.sql("SELECT attempts, provider FROM payouts WHERE id = ?")
 				.param(payoutId)
-				.query(Integer.class)
+				.query(Progress.class)
 				.single();
-			int delay = DELAYS_IN_SECONDS[Math.min(attempts, DELAYS_IN_SECONDS.length - 1)];
+			int delay = DELAYS_IN_SECONDS[Math.min(progress.attempts(), DELAYS_IN_SECONDS.length - 1)];
 			jdbc.sql("UPDATE payouts SET attempts = attempts + 1, next_attempt_at = NOW(6) + INTERVAL ? SECOND WHERE id = ?")
 				.params(delay, payoutId)
 				.update();
-			return new Claim(payout, attempts == 0);
+			return new Claim(payout, progress.attempts() + 1, progress.provider());
 		});
+	}
+
+	/**
+	 * Records the provider before we send to it. Returns false if another worker has claimed
+	 * the payout since: the attempt number no longer matches, so this worker must stop.
+	 */
+	public boolean assignProvider(Claim claim, String provider) {
+		return jdbc.sql("UPDATE payouts SET provider = ? WHERE id = ? AND attempts = ? AND status = 'PENDING'")
+			.params(provider, claim.payout().id(), claim.attempt())
+			.update() == 1;
+	}
+
+	/** Nothing was sent, so any provider may be used when we try again in 30 seconds. */
+	public void releaseUnsent(Claim claim) {
+		jdbc.sql("""
+				UPDATE payouts SET provider = NULL, next_attempt_at = NOW(6) + INTERVAL 30 SECOND
+				WHERE id = ? AND attempts = ? AND status = 'PENDING'
+				""").params(claim.payout().id(), claim.attempt()).update();
 	}
 
 	/** Payouts whose next attempt is due, at most 100 per bank so a slow bank can't crowd out the rest. */

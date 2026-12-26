@@ -1,9 +1,11 @@
 package dev.payout.engine.payout;
 
+import java.util.HashSet;
 import java.util.Optional;
+import java.util.Set;
 
-import dev.payout.engine.bank.BankClient;
 import dev.payout.engine.bank.BankResult;
+import dev.payout.engine.bank.BankRouter;
 import dev.payout.engine.bank.BankTransfer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -19,9 +21,9 @@ public class PayoutProcessor {
 
 	private final PayoutService payouts;
 
-	private final BankClient bank;
+	private final BankRouter bank;
 
-	public PayoutProcessor(PayoutClaims claims, PayoutService payouts, BankClient bank) {
+	public PayoutProcessor(PayoutClaims claims, PayoutService payouts, BankRouter bank) {
 		this.claims = claims;
 		this.payouts = payouts;
 		this.bank = bank;
@@ -44,7 +46,7 @@ public class PayoutProcessor {
 			switch (askBank(claim)) {
 				case PAID -> payouts.markSucceeded(id);
 				case FAILED -> payouts.markFailed(id);
-				case NOT_FOUND, UNKNOWN -> {
+				case NOT_FOUND, NOT_SENT, UNKNOWN -> {
 					if (claims.flagForReviewIfOverdue(id)) {
 						log.error("Payout {} is still unclear after 24 hours and needs a person to check it", id);
 					}
@@ -61,11 +63,32 @@ public class PayoutProcessor {
 		// The same reference every time, so the bank can tell a retry from a new payout.
 		var transfer = new BankTransfer("payout-" + payout.id(), payout.amountKobo(), payout.bankCode(),
 				payout.bankAccountNumber());
-		if (claim.firstAttempt()) {
-			return bank.send(transfer);
+		if (claim.provider() == null) {
+			return sendToFirstAvailable(claim, transfer);
 		}
-		BankResult result = bank.find(transfer.reference());
-		return result == BankResult.NOT_FOUND ? bank.send(transfer) : result;
+		// This provider may already have the payout. Using another one could pay twice.
+		BankResult result = bank.find(claim.provider(), transfer.reference());
+		return result == BankResult.NOT_FOUND ? bank.send(claim.provider(), transfer) : result;
+	}
+
+	/** Moves on to the next provider only when the request definitely never left us. */
+	private BankResult sendToFirstAvailable(PayoutClaims.Claim claim, BankTransfer transfer) {
+		Set<String> unreachable = new HashSet<>();
+		while (true) {
+			Optional<String> provider = bank.choose(transfer.bankCode(), unreachable);
+			if (provider.isEmpty()) {
+				claims.releaseUnsent(claim);
+				return BankResult.NOT_SENT;
+			}
+			if (!claims.assignProvider(claim, provider.get())) {
+				return BankResult.UNKNOWN;
+			}
+			BankResult result = bank.send(provider.get(), transfer);
+			if (result != BankResult.NOT_SENT) {
+				return result;
+			}
+			unreachable.add(provider.get());
+		}
 	}
 
 }

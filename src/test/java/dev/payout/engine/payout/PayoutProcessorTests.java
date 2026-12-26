@@ -11,6 +11,7 @@ import java.util.concurrent.Future;
 
 import dev.payout.engine.TestcontainersConfiguration;
 import dev.payout.engine.bank.BankClient;
+import dev.payout.engine.bank.BankRouter;
 import dev.payout.engine.bank.BankSimulator;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -45,7 +46,10 @@ class PayoutProcessorTests {
 	@Autowired
 	JdbcClient jdbc;
 
+	/** Provider A, which is always preferred. */
 	BankSimulator bank;
+
+	BankSimulator providerB;
 
 	PayoutProcessor processor;
 
@@ -58,12 +62,17 @@ class PayoutProcessorTests {
 		jdbc.sql("UPDATE accounts SET balance_kobo = 0, held_kobo = 0 WHERE id = 1000").update();
 		jdbc.sql("INSERT INTO accounts (id, name, balance_kobo) VALUES (1, 'Ada', 10000)").update();
 		bank = new BankSimulator(0, Duration.ofMillis(1500));
-		processor = new PayoutProcessor(claims, payouts, new BankClient(bank.url(), Duration.ofMillis(500)));
+		providerB = new BankSimulator(0, Duration.ofMillis(1500));
+		var timeout = Duration.ofMillis(500);
+		var router = new BankRouter(List.of(new BankClient("provider-a", bank.url(), timeout),
+				new BankClient("provider-b", providerB.url(), timeout)), 2, Duration.ofMinutes(1));
+		processor = new PayoutProcessor(claims, payouts, router);
 	}
 
 	@AfterEach
-	void stopBank() {
+	void stopBanks() {
 		bank.close();
+		providerB.close();
 	}
 
 	@Test
@@ -98,6 +107,7 @@ class PayoutProcessorTests {
 
 		assertPayout(id, PayoutStatus.SUCCEEDED, 6_000, 0);
 		assertThat(bank.requestsHandled()).isEqualTo(1);
+		assertThat(providerB.requestsHandled()).as("never switches provider after a timeout").isZero();
 	}
 
 	@Test
@@ -112,15 +122,16 @@ class PayoutProcessorTests {
 		assertPayout(id, PayoutStatus.SUCCEEDED, 6_000, 0);
 		await().atMost(Duration.ofSeconds(10)).until(() -> bank.requestsHandled() == 2);
 		assertThat(bank.paymentCount()).isEqualTo(1);
+		assertThat(providerB.requestsHandled()).isZero();
 	}
 
 	@Test
 	void unclearPayoutIsFlaggedAfterADayAndKeepsItsHold() {
-		long id = request("p-1", 4_000, PAYS);
-		bank.close();
+		long id = request("p-1", 4_000, PAYS_BUT_ANSWERS_LATE);
 
 		processor.process(id);
 		assertThat(needsReview(id)).isFalse();
+		bank.close();
 
 		jdbc.sql("UPDATE payouts SET created_at = NOW(6) - INTERVAL 25 HOUR").update();
 		makeDue();
@@ -176,6 +187,54 @@ class PayoutProcessorTests {
 	}
 
 	@Test
+	void unreachableProviderIsReplacedStraightAway() {
+		long id = request("p-1", 4_000, PAYS);
+		bank.close();
+
+		processor.process(id);
+
+		assertPayout(id, PayoutStatus.SUCCEEDED, 6_000, 0);
+		assertThat(provider(id)).isEqualTo("provider-b");
+	}
+
+	@Test
+	void payoutStaysHeldAndUnassignedWhenNoProviderIsReachable() {
+		long id = request("p-1", 4_000, PAYS);
+		bank.close();
+		providerB.close();
+
+		processor.process(id);
+
+		assertPayout(id, PayoutStatus.PENDING, 10_000, 4_000);
+		assertThat(provider(id)).isNull();
+	}
+
+	@Test
+	void openCircuitSendsNewPayoutsForThatBankToTheOtherProvider() {
+		processor.process(request("slow-1", 100, PAYS_BUT_ANSWERS_LATE));
+		processor.process(request("slow-2", 100, PAYS_BUT_ANSWERS_LATE));
+
+		long sameBank = request("same-bank", 100, PAYS);
+		long otherBank = payouts.request(new PayoutCommand("other-bank", ADA, 100, "044", PAYS)).id();
+		processor.process(sameBank);
+		processor.process(otherBank);
+
+		assertThat(provider(sameBank)).isEqualTo("provider-b");
+		assertThat(provider(otherBank)).isEqualTo("provider-a");
+	}
+
+	@Test
+	void workerThatFellBehindCannotPickAProvider() {
+		long id = request("p-1", 4_000, PAYS);
+		var stale = claims.claim(id).orElseThrow();
+		makeDue();
+		var current = claims.claim(id).orElseThrow();
+
+		assertThat(claims.assignProvider(stale, "provider-b")).isFalse();
+		assertThat(claims.assignProvider(current, "provider-a")).isTrue();
+	}
+
+	@Test
 	void requeryJobFindsPayoutsOnlyOnceTheyAreDue() {
 		long id = request("p-1", 4_000, PAYS);
 		assertThat(claims.findDue()).isEmpty();
@@ -192,6 +251,14 @@ class PayoutProcessorTests {
 	/** Skips the wait before the next attempt. */
 	private void makeDue() {
 		jdbc.sql("UPDATE payouts SET next_attempt_at = NOW(6)").update();
+	}
+
+	private String provider(long id) {
+		return jdbc.sql("SELECT provider FROM payouts WHERE id = ?")
+			.param(id)
+			.query((row, number) -> row.getString("provider"))
+			.list()
+			.getFirst();
 	}
 
 	private boolean needsReview(long id) {
