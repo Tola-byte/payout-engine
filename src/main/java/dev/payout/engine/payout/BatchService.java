@@ -82,7 +82,7 @@ public class BatchService {
 				""", rows);
 		jdbc.sql("""
 				INSERT INTO outbox (topic, message_key, payload)
-				SELECT ?, bank_code, id FROM payouts WHERE batch_id = ? AND status = 'PENDING' ORDER BY id
+				SELECT ?, id, JSON_OBJECT('payoutId', id, 'bankCode', bank_code) FROM payouts WHERE batch_id = ? AND status = 'PENDING' ORDER BY id
 				""").params(PayoutService.PAYOUT_REQUESTED, batchId).update();
 		return find(batchId).orElseThrow();
 	}

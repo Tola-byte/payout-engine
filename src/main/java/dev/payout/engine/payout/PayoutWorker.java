@@ -10,6 +10,7 @@ import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.kafka.config.TopicBuilder;
 import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.scheduling.annotation.Scheduled;
+import tools.jackson.databind.json.JsonMapper;
 
 /** Starts payout attempts: new payouts arrive from Kafka, and unclear ones from the requery job. */
 @Configuration
@@ -23,10 +24,13 @@ public class PayoutWorker {
 
 	private final BankLanes lanes;
 
-	public PayoutWorker(OutboxRelay outbox, PayoutClaims claims, BankLanes lanes) {
+	private final JsonMapper json;
+
+	public PayoutWorker(OutboxRelay outbox, PayoutClaims claims, BankLanes lanes, JsonMapper json) {
 		this.outbox = outbox;
 		this.claims = claims;
 		this.lanes = lanes;
+		this.json = json;
 	}
 
 	@Bean
@@ -41,10 +45,11 @@ public class PayoutWorker {
 		}
 	}
 
-	/** The key is the bank code and the value is the payout id. */
+	/** If a message can't be read, the requery job still finds the payout within a minute or so. */
 	@KafkaListener(topics = PayoutService.PAYOUT_REQUESTED)
 	public void onPayoutRequested(ConsumerRecord<String, String> message) {
-		lanes.submit(message.key(), Long.parseLong(message.value()));
+		var payout = json.readValue(message.value(), PayoutRequested.class);
+		lanes.submit(payout.bankCode(), payout.payoutId());
 	}
 
 	@Scheduled(fixedDelay = 1000)

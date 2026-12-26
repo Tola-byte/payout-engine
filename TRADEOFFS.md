@@ -52,7 +52,7 @@ If the relay crashes after sending but before marking, the message goes out twic
 
 Each bank gets 5 workers of its own, known as the bulkhead pattern. With one shared pool, a single slow bank could occupy every worker.
 
-Using the bank code as the Kafka key isn't enough, because several banks can share a partition. The listener hands each payout to its bank's lane instead of processing it there.
+Kafka partitions don't do this job. With the bank code as the key, several banks could still share a partition, and one busy bank would overload its own. Payouts don't depend on each other, so they don't need to stay in order either. The key is the payout id, which spreads messages evenly, and the listener hands each payout to its bank's lane.
 
 **Cost:** payouts waiting in a lane are only in memory. If the app stops they are still `PENDING` in MySQL, so the requery job finds them.
 

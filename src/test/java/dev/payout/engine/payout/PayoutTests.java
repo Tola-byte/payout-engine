@@ -87,7 +87,7 @@ class PayoutTests {
 
 		assertThat(retry).isEqualTo(first);
 		assertThat(column("held_kobo")).isEqualTo(naira(10_000));
-		assertThat(jdbc.sql("SELECT payload FROM outbox").query(Long.class).list()).containsExactly(first.id());
+		assertThat(jdbc.sql("SELECT message_key FROM outbox").query(Long.class).list()).containsExactly(first.id());
 	}
 
 	@Test

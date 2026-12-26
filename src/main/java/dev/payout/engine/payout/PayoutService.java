@@ -8,6 +8,7 @@ import dev.payout.engine.ledger.TransferService;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.json.JsonMapper;
 
 @Service
 public class PayoutService {
@@ -23,10 +24,13 @@ public class PayoutService {
 
 	private final TransferService transfers;
 
-	public PayoutService(JdbcClient jdbc, AccountHolds holds, TransferService transfers) {
+	private final JsonMapper json;
+
+	public PayoutService(JdbcClient jdbc, AccountHolds holds, TransferService transfers, JsonMapper json) {
 		this.jdbc = jdbc;
 		this.holds = holds;
 		this.transfers = transfers;
+		this.json = json;
 	}
 
 	/**
@@ -65,7 +69,8 @@ public class PayoutService {
 			.update();
 		Payout payout = findByKey(command.idempotencyKey()).orElseThrow();
 		jdbc.sql("INSERT INTO outbox (topic, message_key, payload) VALUES (?, ?, ?)")
-			.params(PAYOUT_REQUESTED, payout.bankCode(), String.valueOf(payout.id()))
+			.params(PAYOUT_REQUESTED, String.valueOf(payout.id()),
+					json.writeValueAsString(new PayoutRequested(payout.id(), payout.bankCode())))
 			.update();
 		return payout;
 	}
