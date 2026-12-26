@@ -1,0 +1,186 @@
+package dev.payout.engine.payout;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
+
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+
+import dev.payout.engine.TestcontainersConfiguration;
+import dev.payout.engine.bank.BankClient;
+import dev.payout.engine.bank.BankSimulator;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.annotation.Import;
+import org.springframework.jdbc.core.simple.JdbcClient;
+
+@Import(TestcontainersConfiguration.class)
+@SpringBootTest
+@Timeout(60)
+class PayoutProcessorTests {
+
+	private static final long ADA = 1;
+
+	private static final String PAYS = "0123456789";
+
+	private static final String DECLINES = "0000000001";
+
+	private static final String PAYS_BUT_ANSWERS_LATE = "0000000002";
+
+	private static final String FIRST_REQUEST_GETS_STUCK = "0000000003";
+
+	@Autowired
+	PayoutService payouts;
+
+	@Autowired
+	PayoutClaims claims;
+
+	@Autowired
+	JdbcClient jdbc;
+
+	BankSimulator bank;
+
+	PayoutProcessor processor;
+
+	@BeforeEach
+	void setUp() throws Exception {
+		for (var table : List.of("ledger_entries", "transfers", "payouts")) {
+			jdbc.sql("DELETE FROM " + table).update();
+		}
+		jdbc.sql("DELETE FROM accounts WHERE id <> 1000").update();
+		jdbc.sql("UPDATE accounts SET balance_kobo = 0, held_kobo = 0 WHERE id = 1000").update();
+		jdbc.sql("INSERT INTO accounts (id, name, balance_kobo) VALUES (1, 'Ada', 10000)").update();
+		bank = new BankSimulator(0, Duration.ofMillis(1500));
+		processor = new PayoutProcessor(claims, payouts, new BankClient(bank.url(), Duration.ofMillis(500)));
+	}
+
+	@AfterEach
+	void stopBank() {
+		bank.close();
+	}
+
+	@Test
+	void paidPayoutIsSettled() {
+		long id = request("p-1", 4_000, PAYS);
+
+		assertThat(processor.processNext()).isTrue();
+
+		assertPayout(id, PayoutStatus.SUCCEEDED, 6_000, 0);
+		assertThat(processor.processNext()).isFalse();
+	}
+
+	@Test
+	void declinedPayoutReleasesTheMoney() {
+		long id = request("p-1", 4_000, DECLINES);
+
+		processor.processNext();
+
+		assertPayout(id, PayoutStatus.FAILED, 10_000, 0);
+	}
+
+	@Test
+	void timeoutKeepsTheMoneyHeldUntilARequeryFindsThePayment() {
+		long id = request("p-1", 4_000, PAYS_BUT_ANSWERS_LATE);
+
+		processor.processNext();
+		assertPayout(id, PayoutStatus.PENDING, 10_000, 4_000);
+		assertThat(processor.processNext()).as("waits before trying again").isFalse();
+
+		makeDue();
+		processor.processNext();
+
+		assertPayout(id, PayoutStatus.SUCCEEDED, 6_000, 0);
+		assertThat(bank.requestsHandled()).isEqualTo(1);
+	}
+
+	@Test
+	void resendingAStuckRequestPaysOnce() {
+		long id = request("p-1", 4_000, FIRST_REQUEST_GETS_STUCK);
+
+		processor.processNext();
+		assertPayout(id, PayoutStatus.PENDING, 10_000, 4_000);
+		makeDue();
+		processor.processNext();
+
+		assertPayout(id, PayoutStatus.SUCCEEDED, 6_000, 0);
+		await().atMost(Duration.ofSeconds(10)).until(() -> bank.requestsHandled() == 2);
+		assertThat(bank.paymentCount()).isEqualTo(1);
+	}
+
+	@Test
+	void unclearPayoutIsFlaggedAfterADayAndKeepsItsHold() {
+		long id = request("p-1", 4_000, PAYS);
+		bank.close();
+
+		processor.processNext();
+		assertThat(needsReview(id)).isFalse();
+
+		jdbc.sql("UPDATE payouts SET created_at = NOW(6) - INTERVAL 25 HOUR").update();
+		makeDue();
+		processor.processNext();
+
+		assertThat(needsReview(id)).isTrue();
+		assertPayout(id, PayoutStatus.PENDING, 10_000, 4_000);
+		makeDue();
+		assertThat(processor.processNext()).isFalse();
+	}
+
+	@Test
+	void manyWorkersSendEachPayoutOnce() throws Exception {
+		for (int i = 0; i < 40; i++) {
+			request("p-" + i, 100, PAYS);
+		}
+
+		List<Future<?>> workers = new ArrayList<>();
+		try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+			for (int i = 0; i < 8; i++) {
+				workers.add(executor.submit(() -> {
+					while (processor.processNext()) {
+						// keep going until nothing is due
+					}
+				}));
+			}
+		}
+		for (var worker : workers) {
+			worker.get();
+		}
+
+		assertThat(bank.requestsHandled()).isEqualTo(40);
+		assertThat(jdbc.sql("SELECT COUNT(*) FROM payouts WHERE status = 'SUCCEEDED' AND attempts = 1")
+			.query(Long.class)
+			.single()).isEqualTo(40);
+		assertThat(column("balance_kobo")).isEqualTo(6_000);
+		assertThat(column("held_kobo")).isZero();
+	}
+
+	private long request(String key, long amountKobo, String accountNumber) {
+		return payouts.request(new PayoutCommand(key, ADA, amountKobo, "058", accountNumber)).id();
+	}
+
+	/** Skips the wait before the next attempt. */
+	private void makeDue() {
+		jdbc.sql("UPDATE payouts SET next_attempt_at = NOW(6)").update();
+	}
+
+	private boolean needsReview(long id) {
+		return jdbc.sql("SELECT needs_review FROM payouts WHERE id = ?").param(id).query(Boolean.class).single();
+	}
+
+	private void assertPayout(long id, PayoutStatus status, long balance, long held) {
+		assertThat(payouts.find(id).orElseThrow().status()).isEqualTo(status);
+		assertThat(column("balance_kobo")).isEqualTo(balance);
+		assertThat(column("held_kobo")).isEqualTo(held);
+	}
+
+	private long column(String name) {
+		return jdbc.sql("SELECT " + name + " FROM accounts WHERE id = ?").param(ADA).query(Long.class).single();
+	}
+
+}

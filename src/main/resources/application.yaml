@@ -9,3 +9,15 @@ spring:
   threads:
     virtual:
       enabled: true
+
+bank:
+  base-url: ${BANK_URL:http://localhost:8090}
+  timeout: 5s
+  simulator:
+    # a fake bank for local development; turn it off when BANK_URL is a real one
+    enabled: ${BANK_SIMULATOR_ENABLED:true}
+    port: 8090
+
+payouts:
+  worker:
+    enabled: true

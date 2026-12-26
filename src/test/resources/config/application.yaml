@@ -1,0 +1,7 @@
+# Added on top of the main application.yaml. Tests run the processor themselves.
+bank:
+  simulator:
+    enabled: false
+payouts:
+  worker:
+    enabled: false
