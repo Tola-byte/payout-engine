@@ -25,8 +25,8 @@ public class TransferService {
 		// 1. Lock both accounts, lowest id first (SELECT ... FOR UPDATE).
 		long lowerId = Math.min(command.fromAccountId(), command.toAccountId());
 		long higherId = Math.max(command.fromAccountId(), command.toAccountId());
-		long lowerBalance = lockAccount(lowerId);
-		long higherBalance = lockAccount(higherId);
+		long lowerAvailable = lockAccount(lowerId);
+		long higherAvailable = lockAccount(higherId);
 
 		// 2. If this idempotency key already has a transfer, return its id.
 		Optional<Long> existingId = jdbc.sql("SELECT id FROM transfers WHERE idempotency_key = ?")
@@ -37,9 +37,9 @@ public class TransferService {
 			return existingId.get();
 		}
 
-		// 3. Check the sender's balance; throw InsufficientFundsException if it's too low.
-		long senderBalance = command.fromAccountId() == lowerId ? lowerBalance : higherBalance;
-		if (senderBalance < command.amountKobo()) {
+		// 3. Check the sender's available balance; throw InsufficientFundsException if it's too low.
+		long senderAvailable = command.fromAccountId() == lowerId ? lowerAvailable : higherAvailable;
+		if (senderAvailable < command.amountKobo()) {
 			throw new InsufficientFundsException(command.fromAccountId());
 		}
 
@@ -74,8 +74,9 @@ public class TransferService {
 			.update();
 	}
 
+	/** Locks the account and returns what it can spend: its balance minus money held for payouts. */
 	private long lockAccount(long id) {
-		return jdbc.sql("SELECT balance_kobo FROM accounts WHERE id = ? FOR UPDATE")
+		return jdbc.sql("SELECT balance_kobo - held_kobo FROM accounts WHERE id = ? FOR UPDATE")
 			.param(id)
 			.query(Long.class)
 			.single();

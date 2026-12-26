@@ -20,7 +20,7 @@ Tests start their own MySQL container.
 
 ## Roadmap
 
-- [ ] Ledger transfers and payout API
+- [x] Ledger transfers and payout API
 - [ ] Bank simulator, timeouts and requery
 - [ ] Outbox, Kafka and workers
 - [ ] Routing, circuit breakers and batches

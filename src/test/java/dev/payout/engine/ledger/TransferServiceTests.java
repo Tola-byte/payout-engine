@@ -40,6 +40,7 @@ class TransferServiceTests {
 	void resetDatabase() {
 		jdbc.sql("DELETE FROM ledger_entries").update();
 		jdbc.sql("DELETE FROM transfers").update();
+		jdbc.sql("DELETE FROM payouts").update();
 		jdbc.sql("DELETE FROM accounts").update();
 	}
 
