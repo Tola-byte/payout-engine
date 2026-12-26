@@ -25,7 +25,7 @@ public class BankLanes implements AutoCloseable {
 
 	private static final int WORKERS_PER_BANK = 5;
 
-	private static final int MAX_WAITING_PER_BANK = 500;
+	private static final int MAX_WAITING_PER_BANK = 2000;
 
 	private final PayoutProcessor processor;
 

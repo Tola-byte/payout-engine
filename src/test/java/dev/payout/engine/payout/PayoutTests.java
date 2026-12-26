@@ -51,7 +51,7 @@ class PayoutTests {
 
 	@BeforeEach
 	void resetDatabase() {
-		for (var table : List.of("ledger_entries", "transfers", "payouts", "outbox")) {
+		for (var table : List.of("ledger_entries", "transfers", "payouts", "batches", "outbox")) {
 			jdbc.sql("DELETE FROM " + table).update();
 		}
 		jdbc.sql("DELETE FROM accounts WHERE id <> 1000").update();

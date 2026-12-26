@@ -19,10 +19,13 @@ public class PayoutService {
 
 	private final JdbcClient jdbc;
 
+	private final AccountHolds holds;
+
 	private final TransferService transfers;
 
-	public PayoutService(JdbcClient jdbc, TransferService transfers) {
+	public PayoutService(JdbcClient jdbc, AccountHolds holds, TransferService transfers) {
 		this.jdbc = jdbc;
+		this.holds = holds;
 		this.transfers = transfers;
 	}
 
@@ -32,16 +35,8 @@ public class PayoutService {
 	 */
 	@Transactional
 	public Payout request(PayoutCommand command) {
-		if (command.accountId() == SETTLEMENT_ACCOUNT_ID) {
-			throw new AccountNotFoundException(command.accountId());
-		}
-
 		// 1. Lock the account and read what it can spend.
-		long available = jdbc.sql("SELECT balance_kobo - held_kobo FROM accounts WHERE id = ? FOR UPDATE")
-			.param(command.accountId())
-			.query(Long.class)
-			.optional()
-			.orElseThrow(() -> new AccountNotFoundException(command.accountId()));
+		long available = holds.lockAndGetAvailable(command.accountId());
 
 		// 2. A retry gets the original payout back.
 		Optional<Payout> existing = findByKey(command.idempotencyKey());
@@ -59,9 +54,7 @@ public class PayoutService {
 
 		// 4. Hold the money, record the payout and queue its message, all in this transaction.
 		// Workers normally hear about it from Kafka; the requery job picks it up after a minute if not.
-		jdbc.sql("UPDATE accounts SET held_kobo = held_kobo + ? WHERE id = ?")
-			.params(command.amountKobo(), command.accountId())
-			.update();
+		holds.hold(command.accountId(), command.amountKobo());
 		jdbc.sql("""
 				INSERT INTO payouts (idempotency_key, account_id, amount_kobo, bank_code, bank_account_number, status,
 					next_attempt_at)
@@ -89,10 +82,10 @@ public class PayoutService {
 			.params(payout.accountId(), SETTLEMENT_ACCOUNT_ID)
 			.query(Long.class)
 			.list();
-		releaseHold(payout);
+		holds.release(payout.accountId(), payout.amountKobo());
 		transfers.transfer(new TransferCommand("payout-" + payoutId, payout.accountId(), SETTLEMENT_ACCOUNT_ID,
 				payout.amountKobo()));
-		setStatus(payoutId, PayoutStatus.SUCCEEDED);
+		jdbc.sql("UPDATE payouts SET status = 'SUCCEEDED' WHERE id = ?").param(payoutId).update();
 	}
 
 	/** The bank definitely did not pay: release the hold. Never call this for a timeout. */
@@ -102,8 +95,10 @@ public class PayoutService {
 		if (!needsSettling(payout, PayoutStatus.FAILED)) {
 			return;
 		}
-		releaseHold(payout);
-		setStatus(payoutId, PayoutStatus.FAILED);
+		holds.release(payout.accountId(), payout.amountKobo());
+		jdbc.sql("UPDATE payouts SET status = 'FAILED', failure_reason = 'DECLINED_BY_BANK' WHERE id = ?")
+			.param(payoutId)
+			.update();
 	}
 
 	private Payout lockPayout(long id) {
@@ -119,16 +114,6 @@ public class PayoutService {
 		}
 		throw new IllegalStateException(
 				"Payout %d is already %s, but was reported %s".formatted(payout.id(), payout.status(), outcome));
-	}
-
-	private void releaseHold(Payout payout) {
-		jdbc.sql("UPDATE accounts SET held_kobo = held_kobo - ? WHERE id = ?")
-			.params(payout.amountKobo(), payout.accountId())
-			.update();
-	}
-
-	private void setStatus(long payoutId, PayoutStatus status) {
-		jdbc.sql("UPDATE payouts SET status = ? WHERE id = ?").params(status.name(), payoutId).update();
 	}
 
 	public Optional<Payout> find(long id) {

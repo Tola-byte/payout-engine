@@ -23,5 +23,5 @@ Tests start their own MySQL and Kafka containers.
 - [x] Ledger transfers and payout API
 - [x] Bank simulator, timeouts and requery
 - [x] Outbox, Kafka and workers
-- [ ] Routing, circuit breakers and batches
+- [x] Routing, circuit breakers and batches
 - [ ] Reconciliation and chaos test
