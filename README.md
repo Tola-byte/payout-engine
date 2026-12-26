@@ -1,0 +1,27 @@
+# Payout Engine
+
+Sends money to banks that can be slow, down or unclear about what happened, without losing a payout or paying one twice.
+
+Work in progress. Java 25, Spring Boot, MySQL.
+
+## Run
+
+Docker must be running. Gradle downloads Java 25 if you don't have it.
+
+    docker compose up -d --wait
+    ./gradlew bootRun
+    curl localhost:8080/actuator/health
+
+## Test
+
+Tests start their own MySQL container.
+
+    ./gradlew test
+
+## Roadmap
+
+- [ ] Ledger transfers and payout API
+- [ ] Bank simulator, timeouts and requery
+- [ ] Outbox, Kafka and workers
+- [ ] Routing, circuit breakers and batches
+- [ ] Reconciliation and chaos test

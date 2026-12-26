@@ -1,0 +1,11 @@
+spring:
+  application:
+    name: payout-engine
+  datasource:
+    # local development defaults, matching compose.yaml
+    url: ${DB_URL:jdbc:mysql://localhost:3307/payout_engine}
+    username: ${DB_USER:payout}
+    password: ${DB_PASSWORD:payout}
+  threads:
+    virtual:
+      enabled: true
