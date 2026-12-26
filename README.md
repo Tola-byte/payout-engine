@@ -154,4 +154,4 @@ The tests start their own MySQL and Kafka containers. Most cover one behaviour e
 
 ## Not included
 
-This is a revising project and isn't ready for real money. It has no authentication, no real provider integrations, no fees or limits, and no screen for resolving flagged payouts.
+This is a refresher project and isn't ready for real money. It has no authentication, no real provider integrations, no fees or limits, and no screen for resolving flagged payouts.
