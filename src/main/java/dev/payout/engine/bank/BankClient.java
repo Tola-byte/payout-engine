@@ -4,9 +4,12 @@ import java.net.ConnectException;
 import java.net.http.HttpClient;
 import java.net.http.HttpConnectTimeoutException;
 import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.web.client.HttpClientErrorException;
@@ -63,6 +66,19 @@ public class BankClient {
 		catch (RestClientException ex) {
 			return unknown(reference, ex);
 		}
+	}
+
+	/** Everything the provider paid since the given time. Throws if the report can't be read. */
+	public List<SettledTransfer> settledSince(Instant from) {
+		List<SettledTransfer> report = http.get()
+			.uri("/settlements?from={from}", from)
+			.retrieve()
+			.body(new ParameterizedTypeReference<>() {
+			});
+		if (report == null) {
+			throw new RestClientException("Empty settlement report from " + name);
+		}
+		return report;
 	}
 
 	/** Only a clear PAID or FAILED counts as an answer. */

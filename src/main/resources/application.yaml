@@ -38,5 +38,6 @@ bank:
     enabled: ${BANK_SIMULATOR_ENABLED:true}
 
 payouts:
+  reconciliation-interval: PT1H
   worker:
     enabled: true

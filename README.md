@@ -24,4 +24,4 @@ Tests start their own MySQL and Kafka containers.
 - [x] Bank simulator, timeouts and requery
 - [x] Outbox, Kafka and workers
 - [x] Routing, circuit breakers and batches
-- [ ] Reconciliation and chaos test
+- [x] Reconciliation and chaos test

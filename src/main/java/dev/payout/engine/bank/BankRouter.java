@@ -1,6 +1,7 @@
 package dev.payout.engine.bank;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -52,6 +53,14 @@ public class BankRouter {
 	/** Ignores the circuit: we always need to know what happened to money already sent. */
 	public BankResult find(String provider, String reference) {
 		return client(provider).find(reference);
+	}
+
+	public List<String> providerNames() {
+		return providers.stream().map(BankClient::name).toList();
+	}
+
+	public List<SettledTransfer> settledSince(String provider, Instant from) {
+		return client(provider).settledSince(from);
 	}
 
 	private BankClient client(String name) {
