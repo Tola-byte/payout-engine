@@ -115,9 +115,31 @@ If the balance covers 900 of 1,000 salaries, 900 are paid and 100 fail with `INS
 
 **Cost:** list order decides who misses out. Some companies would rather reject the whole batch, so a real product should let them choose.
 
+## Load test: what runs out first
+
+Everything ran on one busy laptop (Apple M1): the app, MySQL, Kafka, the simulated providers and the load generator. Treat the numbers as a comparison between setups, not as what a real server would do. Each simulated bank call takes 100 ms, and the payouts are spread over 5 banks and 999 customer accounts.
+
+| Setup | Payouts finished per second |
+|---|---|
+| 5 workers per bank | 98 |
+| 20 workers per bank | 79 to 103 |
+| 20 workers per bank, 30 database connections instead of 10 | 91 |
+| 20 workers per bank, **settlement account split into 10 rows** | **163 to 174** |
+| Split into 10 rows, and 30 database connections | 207 |
+
+- **The settlement row runs out first.** Four times the workers made no real difference, because almost every payout waited for that one row.
+- **Splitting it about doubled the speed.** It wasn't ten times faster, because something else then becomes the limit.
+- **Extra connections helped only after the split**, and only a little (one run each).
+
+The split was an experiment and isn't in the code.
+
+Accepting payouts is faster than finishing them. With 32 clients, the API accepted 528 requests per second (p99 144 ms) across 999 accounts, and 257 per second (p99 293 ms) when every request used the same account, because they queue for that account's row.
+
+After every worker run, the ledger still added up to zero, nothing was left on hold, and no payout was settled twice.
+
 ## What I'd change at a larger scale
 
-- **Settlement account:** every successful payout updates the same row, so it would become a bottleneck. I'd split it into several rows, or record only the entries and add up the balance later.
+- **Settlement account:** split it into several rows, as tested above, or record only the entries and add up the balance later.
 - **Reconciliation:** each run reads the whole 48-hour report into memory. I'd process it as a stream.
 - **Outbox:** published messages are never deleted. I'd add a cleanup job.
 - **Circuit breakers:** I'd share their state between app instances if learning separately proved too slow.

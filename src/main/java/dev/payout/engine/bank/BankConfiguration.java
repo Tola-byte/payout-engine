@@ -3,6 +3,7 @@ package dev.payout.engine.bank;
 import java.io.IOException;
 import java.time.Duration;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
@@ -28,13 +29,13 @@ public class BankConfiguration {
 		private static final Duration DELAY = Duration.ofSeconds(8);
 
 		@Bean
-		BankSimulator providerASimulator() throws IOException {
-			return new BankSimulator(8090, DELAY);
+		BankSimulator providerASimulator(@Value("${bank.simulator.latency}") Duration latency) throws IOException {
+			return new BankSimulator(8090, DELAY, latency);
 		}
 
 		@Bean
-		BankSimulator providerBSimulator() throws IOException {
-			return new BankSimulator(8091, DELAY);
+		BankSimulator providerBSimulator(@Value("${bank.simulator.latency}") Duration latency) throws IOException {
+			return new BankSimulator(8091, DELAY, latency);
 		}
 
 	}

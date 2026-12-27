@@ -45,9 +45,16 @@ public class BankSimulator implements AutoCloseable {
 
 	private final Duration delay;
 
-	/** The delay must be longer than the caller's timeout. */
+	private final Duration latency;
+
 	public BankSimulator(int port, Duration delay) throws IOException {
+		this(port, delay, Duration.ZERO);
+	}
+
+	/** The delay is for misbehaving, and must be longer than the caller's timeout. The latency applies to every transfer. */
+	public BankSimulator(int port, Duration delay, Duration latency) throws IOException {
 		this.delay = delay;
+		this.latency = latency;
 		this.server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), port), 0);
 		this.server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
 		this.server.createContext("/transfers", this::handle);
@@ -97,6 +104,7 @@ public class BankSimulator implements AutoCloseable {
 
 	private void send(HttpExchange exchange) throws IOException {
 		var transfer = json.readValue(exchange.getRequestBody().readAllBytes(), BankTransfer.class);
+		pause(latency);
 		char behaviour = transfer.accountNumber().charAt(transfer.accountNumber().length() - 1);
 		if (behaviour == '5') {
 			sendUnpredictably(exchange, transfer);
@@ -145,8 +153,12 @@ public class BankSimulator implements AutoCloseable {
 	}
 
 	private void pause() {
+		pause(delay);
+	}
+
+	private static void pause(Duration duration) {
 		try {
-			Thread.sleep(delay);
+			Thread.sleep(duration);
 		}
 		catch (InterruptedException ex) {
 			Thread.currentThread().interrupt();

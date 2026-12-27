@@ -36,8 +36,12 @@ bank:
   simulator:
     # fake providers on ports 8090 and 8091; turn them off when using real ones
     enabled: ${BANK_SIMULATOR_ENABLED:true}
+    # how long a healthy provider takes to pay
+    latency: 0ms
 
 payouts:
+  # also the most calls we make to one bank at the same time
+  workers-per-bank: 5
   reconciliation-interval: PT1H
   worker:
     enabled: true

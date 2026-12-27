@@ -170,7 +170,7 @@ class PayoutProcessorTests {
 
 	@Test
 	void slowBankDoesNotHoldUpAnotherBank() throws Exception {
-		try (var lanes = new BankLanes(processor)) {
+		try (var lanes = new BankLanes(processor, 5)) {
 			for (int i = 0; i < 30; i++) {
 				lanes.submit("058", request("slow-" + i, 100, PAYS_BUT_ANSWERS_LATE));
 			}

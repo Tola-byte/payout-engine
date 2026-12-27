@@ -148,6 +148,18 @@ The tests start their own MySQL and Kafka containers. Most cover one behaviour e
 
 [ChaosTests](src/test/java/dev/payout/engine/ChaosTests.java) breaks everything at once. Providers stall and return errors, workers freeze and crash, and every request is sent twice. At the end, each successful payout must have been paid exactly once, no failed payout may have been paid, and the ledger must add up to zero.
 
+## Load test
+
+On one laptop it finishes about 100 payouts per second, and the API accepts about 500 requests per second. The limit is a single database row that every successful payout updates. Splitting that row into ten about doubled the speed. [TRADEOFFS.md](TRADEOFFS.md#load-test-what-runs-out-first) has the full results.
+
+The script needs Java 25, and ports 3307, 8080, 8090, 8091 and 9092 free:
+
+```bash
+./gradlew bootJar
+load-test/run.sh workers 5:100ms 20:100ms   # <workers per bank>:<bank latency>
+load-test/run.sh api
+```
+
 ## Design decisions
 
 [TRADEOFFS.md](TRADEOFFS.md) explains each decision, what it costs, and what I'd change at a larger scale.

@@ -11,6 +11,7 @@ import java.util.concurrent.TimeUnit;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 /**
@@ -23,18 +24,19 @@ public class BankLanes implements AutoCloseable {
 
 	private static final Logger log = LoggerFactory.getLogger(BankLanes.class);
 
-	private static final int WORKERS_PER_BANK = 5;
-
 	private static final int MAX_WAITING_PER_BANK = 2000;
 
 	private final PayoutProcessor processor;
+
+	private final int workersPerBank;
 
 	private final Map<String, ExecutorService> lanes = new ConcurrentHashMap<>();
 
 	private final Set<Long> queued = ConcurrentHashMap.newKeySet();
 
-	public BankLanes(PayoutProcessor processor) {
+	public BankLanes(PayoutProcessor processor, @Value("${payouts.workers-per-bank}") int workersPerBank) {
 		this.processor = processor;
+		this.workersPerBank = workersPerBank;
 	}
 
 	/** Queues an attempt in the bank's lane, unless this payout is already there. */
@@ -61,8 +63,8 @@ public class BankLanes implements AutoCloseable {
 		}
 	}
 
-	private static ExecutorService newLane() {
-		var lane = new ThreadPoolExecutor(WORKERS_PER_BANK, WORKERS_PER_BANK, 30, TimeUnit.SECONDS,
+	private ExecutorService newLane() {
+		var lane = new ThreadPoolExecutor(workersPerBank, workersPerBank, 30, TimeUnit.SECONDS,
 				new ArrayBlockingQueue<>(MAX_WAITING_PER_BANK), Thread.ofVirtual().factory());
 		lane.allowCoreThreadTimeOut(true);
 		return lane;
